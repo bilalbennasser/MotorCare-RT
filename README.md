@@ -132,3 +132,27 @@ have not yet been validated.
 Test evidence:
 - tests/FSM_Motor_Sequence_2026-12-30.sr
 - tests/RPM_Motor_100_50_2026-12-30.csv
+
+## RPM cross-validation - 2026-12-30
+
+STM32 TIM2 and an external logic analyzer were used
+simultaneously during the same motor test.
+
+| Measurement | Result |
+|---|---:|
+| TIM2 encoder counts per 100 ms | -96 |
+| Expected encoder frequency per channel | 240 Hz |
+| Observed encoder period | Approx. 4.17 ms |
+| STM32 speed magnitude | 70.81 RPM |
+| Logic analyzer speed estimate | Approx. 70.8 RPM |
+
+The results are consistent with quadrature x4 acquisition.
+Two motor tests produced a final speed of approximately
+70.8 RPM at 50% PWM under the tested conditions.
+
+Absolute speed accuracy still depends on the provisional
+encoder calibration of 813.4 counts per output revolution.
+
+Evidence:
+- tests/RPM_Crosscheck_TIM2_LA_2026-12-30.csv
+- tests/RPM_Crosscheck_TIM2_LA_2026-12-30.sr
