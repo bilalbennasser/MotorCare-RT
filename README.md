@@ -70,3 +70,17 @@ then runs at 50% for 2 seconds before stopping.
 Both rotation directions were tested separately.
 Starting directly at 50% did not produce rotation.
 RPM and current have not been measured yet.
+
+## Quadrature encoder validation - 2026-12-30
+
+- Encoder supply voltage: 3.31 V.
+- Both encoder channels validated using PulseView.
+- Sampling rate: 100 kHz.
+- Quadrature phase shift: approximately 90 degrees.
+- Signal frequency at 50% motor PWM: approximately 150 Hz.
+- Estimated output speed: 43 RPM, assuming 7 pulses
+  per channel per motor revolution and a 30:1 gear ratio.
+- Encoder resolution and gear ratio are not yet calibrated.
+- STM32 hardware encoder acquisition is pending.
+
+Capture: tests/Encoder_AB_50percent_2026-12-30.sr
