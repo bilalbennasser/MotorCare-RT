@@ -101,3 +101,34 @@ Capture: tests/Encoder_AB_50percent_2026-12-30.sr
 
 Encoder resolution calibration and real-time RPM
 calculation are pending.
+
+## Non-blocking motor control and RPM monitoring
+
+Validated on 2026-12-30 using the STM32F446RE.
+
+- Non-blocking motor state machine using HAL_GetTick().
+- TIM2 quadrature encoder acquisition (x4).
+- Experimental encoder resolution: 813.4 counts
+  per output shaft revolution.
+- Signed RPM calculation every 100 ms.
+- 32-sample RAM logging buffer.
+- Automatic motor shutdown after the test sequence.
+
+### Motor test results
+
+| Parameter | Result |
+|---|---:|
+| Recorded samples | 25 |
+| Sampling interval | 100 ms |
+| Speed near end of 100% PWM phase | 409.1 RPM |
+| Speed near end of 50% PWM phase | 70.8 RPM |
+| Peak measured speed | 412.34 RPM |
+
+The motor started, slowed down and stopped automatically.
+The encoder resolution remains provisional.
+Independent speed measurement and closed-loop control
+have not yet been validated.
+
+Test evidence:
+- tests/FSM_Motor_Sequence_2026-12-30.sr
+- tests/RPM_Motor_100_50_2026-12-30.csv

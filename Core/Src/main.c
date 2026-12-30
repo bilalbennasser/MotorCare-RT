@@ -16,6 +16,7 @@
   ******************************************************************************
   */
 /* USER CODE END Header */
+
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "tim.h"
@@ -24,32 +25,53 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
+#include <stdint.h>
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+
+typedef struct
+{
+    uint32_t time_ms;
+    uint32_t dt_ms;
+    int32_t delta;
+    float rpm;
+    uint8_t duty_percent;
+} RpmSample_t;
 
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
+#define ENCODER_COUNTS_PER_REV 813.4f
+#define RPM_SAMPLE_PERIOD_MS 100U
+#define RPM_LOG_CAPACITY 32U
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
-
 /* USER CODE BEGIN PM */
 
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-
 /* USER CODE BEGIN PV */
+
+volatile float motor_rpm = 0.0f;
+volatile int32_t encoder_delta = 0;
+volatile uint32_t rpm_dt_ms = 0;
+
+volatile RpmSample_t rpm_log[RPM_LOG_CAPACITY];
+volatile uint32_t rpm_log_count = 0;
 
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
+
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -65,7 +87,6 @@ void SystemClock_Config(void);
   */
 int main(void)
 {
-
   /* USER CODE BEGIN 1 */
 
   /* USER CODE END 1 */
@@ -90,12 +111,13 @@ int main(void)
   MX_GPIO_Init();
   MX_TIM1_Init();
   MX_TIM2_Init();
-  /* USER CODE BEGIN 2 */
 
+  /* USER CODE BEGIN 2 */
 
   // Keep motor driver disabled
   HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
-                    MOTOR_STBY_Pin, GPIO_PIN_RESET);
+                    MOTOR_STBY_Pin,
+                    GPIO_PIN_RESET);
 
   // Start PWM channel 1
   if (HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1) != HAL_OK)
@@ -109,7 +131,7 @@ int main(void)
       Error_Handler();
   }
 
-  // CH1: 25% duty cycle
+  // CH1: 0% duty cycle
   __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
 
   // CH2: 0% duty cycle
@@ -124,57 +146,212 @@ int main(void)
       Error_Handler();
   }
 
-
   /* USER CODE END 2 */
 
   /* Initialize leds */
   BSP_LED_Init(LED2);
 
-  /* Initialize USER push-button, will be used to trigger an interrupt each time it's pressed.*/
+  /* Initialize USER push-button */
   BSP_PB_Init(BUTTON_USER, BUTTON_MODE_EXTI);
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  uint8_t test_done = 0;
-  GPIO_PinState button_idle = HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13);
+
+  // Motor finite state machine
+  typedef enum
+  {
+      MOTOR_IDLE,
+      MOTOR_DEBOUNCE,
+      MOTOR_WAKEUP,
+      MOTOR_BOOST,
+      MOTOR_RUN,
+      MOTOR_DONE
+  } MotorState_t;
+
+  MotorState_t motor_state = MOTOR_IDLE;
+
+  uint32_t state_start_ms = 0;
+
+  // Read initial button state
+  GPIO_PinState button_idle =
+      HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13);
+
+  // Initialize RPM measurement
+  uint32_t rpm_last_count = __HAL_TIM_GET_COUNTER(&htim2);
+  uint32_t rpm_last_ms = HAL_GetTick();
+
   while (1)
   {
-
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  if (!test_done &&
-	      HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) != button_idle)
-	  {
-	      HAL_Delay(30);  // Debounce
 
-	      if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) != button_idle)
-	      {
-	          test_done = 1;
+    uint32_t now = HAL_GetTick();
 
-	          // Enable driver
-	          HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
-	                            MOTOR_STBY_Pin, GPIO_PIN_SET);
-	          HAL_Delay(2);
+    // ==============================================
+    // PERIODIC RPM MEASUREMENT
+    // ==============================================
 
-	          // Reverse direction
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 4200);
-	          HAL_Delay(500);
+    uint32_t elapsed_ms = now - rpm_last_ms;
 
-	          // Reduce duty cycle to 50%
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 2100);
-	          HAL_Delay(2000);
+    if (elapsed_ms >= RPM_SAMPLE_PERIOD_MS)
+    {
+        uint32_t count_now = __HAL_TIM_GET_COUNTER(&htim2);
 
-	          // Stop motor
-	          HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
-	                            MOTOR_STBY_Pin, GPIO_PIN_RESET);
+        // Unsigned difference with 32-bit rollover
+        uint32_t raw_delta = count_now - rpm_last_count;
 
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
-	          __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
-	      }
-	  }
+        // Convert modular difference to signed counts
+        if (raw_delta <= INT32_MAX)
+        {
+            encoder_delta = (int32_t)raw_delta;
+        }
+        else
+        {
+            encoder_delta =
+                -1 - (int32_t)(UINT32_MAX - raw_delta);
+        }
+
+        // Actual sampling interval
+        rpm_dt_ms = elapsed_ms;
+
+        // Signed output shaft speed in RPM
+        motor_rpm = ((float)encoder_delta * 60000.0f) /
+                    (ENCODER_COUNTS_PER_REV *
+                     (float)elapsed_ms);
+
+        // Record RPM during the motor test
+        if ((motor_state == MOTOR_BOOST ||
+             motor_state == MOTOR_RUN) &&
+            rpm_log_count < RPM_LOG_CAPACITY)
+        {
+            uint32_t i = rpm_log_count;
+
+            rpm_log[i].time_ms = now;
+            rpm_log[i].dt_ms = elapsed_ms;
+            rpm_log[i].delta = encoder_delta;
+            rpm_log[i].rpm = motor_rpm;
+
+            rpm_log[i].duty_percent =
+                (motor_state == MOTOR_BOOST) ? 100U : 50U;
+
+            rpm_log_count++;
+        }
+
+        // Prepare next measurement
+        rpm_last_count = count_now;
+        rpm_last_ms = now;
+    }
+
+    // ==============================================
+    // NON-BLOCKING MOTOR STATE MACHINE
+    // ==============================================
+
+    switch (motor_state)
+    {
+        case MOTOR_IDLE:
+
+            if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
+                != button_idle)
+            {
+                state_start_ms = now;
+                motor_state = MOTOR_DEBOUNCE;
+            }
+
+            break;
+
+        case MOTOR_DEBOUNCE:
+
+            if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
+                == button_idle)
+            {
+                motor_state = MOTOR_IDLE;
+            }
+            else if ((now - state_start_ms) >= 30U)
+            {
+                // Enable motor driver
+                HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
+                                  MOTOR_STBY_Pin,
+                                  GPIO_PIN_SET);
+
+                state_start_ms = now;
+                motor_state = MOTOR_WAKEUP;
+            }
+
+            break;
+
+        case MOTOR_WAKEUP:
+
+            if ((now - state_start_ms) >= 2U)
+            {
+                // Reverse direction, 100% PWM
+                __HAL_TIM_SET_COMPARE(&htim1,
+                                      TIM_CHANNEL_1, 0);
+
+                __HAL_TIM_SET_COMPARE(&htim1,
+                                      TIM_CHANNEL_2, 4200);
+
+                state_start_ms = now;
+                motor_state = MOTOR_BOOST;
+            }
+
+            break;
+
+        case MOTOR_BOOST:
+
+            if ((now - state_start_ms) >= 500U)
+            {
+                // Reduce PWM to 50%
+                __HAL_TIM_SET_COMPARE(&htim1,
+                                      TIM_CHANNEL_2, 2100);
+
+                state_start_ms = now;
+                motor_state = MOTOR_RUN;
+            }
+
+            break;
+
+        case MOTOR_RUN:
+
+            if ((now - state_start_ms) >= 2000U)
+            {
+                // Disable motor driver
+                HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
+                                  MOTOR_STBY_Pin,
+                                  GPIO_PIN_RESET);
+
+                __HAL_TIM_SET_COMPARE(&htim1,
+                                      TIM_CHANNEL_1, 0);
+
+                __HAL_TIM_SET_COMPARE(&htim1,
+                                      TIM_CHANNEL_2, 0);
+
+                motor_state = MOTOR_DONE;
+            }
+
+            break;
+
+        case MOTOR_DONE:
+
+            // One-shot test completed
+            break;
+
+        default:
+
+            // Disable driver on invalid state
+            HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
+                              MOTOR_STBY_Pin,
+                              GPIO_PIN_RESET);
+
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
+            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
+
+            motor_state = MOTOR_DONE;
+
+            break;
+    }
   }
+
   /* USER CODE END 3 */
 }
 
@@ -190,14 +367,17 @@ void SystemClock_Config(void)
   /** Configure the main internal regulator output voltage
   */
   __HAL_RCC_PWR_CLK_ENABLE();
-  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE3);
 
-  /** Initializes the RCC Oscillators according to the specified parameters
-  * in the RCC_OscInitTypeDef structure.
+  __HAL_PWR_VOLTAGESCALING_CONFIG(
+      PWR_REGULATOR_VOLTAGE_SCALE3);
+
+  /** Initializes the RCC Oscillators
   */
   RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
   RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.HSICalibrationValue =
+      RCC_HSICALIBRATION_DEFAULT;
+
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
   RCC_OscInitStruct.PLL.PLLM = 16;
@@ -205,23 +385,29 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV4;
   RCC_OscInitStruct.PLL.PLLQ = 2;
   RCC_OscInitStruct.PLL.PLLR = 2;
+
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
-    Error_Handler();
+      Error_Handler();
   }
 
   /** Initializes the CPU, AHB and APB buses clocks
   */
-  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
-                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.ClockType =
+      RCC_CLOCKTYPE_HCLK |
+      RCC_CLOCKTYPE_SYSCLK |
+      RCC_CLOCKTYPE_PCLK1 |
+      RCC_CLOCKTYPE_PCLK2;
+
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
   RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct,
+                          FLASH_LATENCY_2) != HAL_OK)
   {
-    Error_Handler();
+      Error_Handler();
   }
 }
 
@@ -230,32 +416,36 @@ void SystemClock_Config(void)
 /* USER CODE END 4 */
 
 /**
-  * @brief  This function is executed in case of error occurrence.
+  * @brief This function is executed in case of error occurrence.
   * @retval None
   */
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
+
   __disable_irq();
+
   while (1)
   {
   }
+
   /* USER CODE END Error_Handler_Debug */
 }
+
 #ifdef USE_FULL_ASSERT
+
 /**
-  * @brief  Reports the name of the source file and the source line number
-  *         where the assert_param error has occurred.
-  * @param  file: pointer to the source file name
-  * @param  line: assert_param error line source number
+  * @brief Reports the name of the source file and the source line number
+  *        where the assert_param error has occurred.
+  * @param file: pointer to the source file name
+  * @param line: assert_param error line source number
   * @retval None
   */
 void assert_failed(uint8_t *file, uint32_t line)
 {
   /* USER CODE BEGIN 6 */
-  /* User can add his own implementation to report the file name and line number,
-     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+
   /* USER CODE END 6 */
 }
+
 #endif /* USE_FULL_ASSERT */
