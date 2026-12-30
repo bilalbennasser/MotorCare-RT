@@ -89,6 +89,7 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_TIM1_Init();
+  MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
 
 
@@ -113,6 +114,15 @@ int main(void)
 
   // CH2: 0% duty cycle
   __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
+
+  // Reset encoder counter
+  __HAL_TIM_SET_COUNTER(&htim2, 0);
+
+  // Start quadrature encoder acquisition
+  if (HAL_TIM_Encoder_Start(&htim2, TIM_CHANNEL_ALL) != HAL_OK)
+  {
+      Error_Handler();
+  }
 
 
   /* USER CODE END 2 */

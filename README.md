@@ -84,3 +84,20 @@ RPM and current have not been measured yet.
 - STM32 hardware encoder acquisition is pending.
 
 Capture: tests/Encoder_AB_50percent_2026-12-30.sr
+
+## STM32 hardware encoder acquisition - 2026-12-30
+
+- TIM2 configured in 32-bit quadrature encoder mode (x4).
+- PA0 (CN8 A0): encoder C1.
+- PA1 (CN8 A1): encoder C2.
+- Encoder supply: 3.3 V.
+- Firmware compiled without errors or warnings.
+- Encoder mode register verified through ST-LINK.
+- Manual rotation tested in both directions with
+  motor power disconnected.
+- Counter values observed: 4294967203 and 50.
+- Reverse rotation produced a change of +143 counts
+  across the 32-bit counter rollover.
+
+Encoder resolution calibration and real-time RPM
+calculation are pending.
