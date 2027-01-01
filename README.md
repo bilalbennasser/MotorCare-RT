@@ -217,3 +217,31 @@ allowed the subsequent tests to complete.
 
 Automatic I2C recovery, motor-current accuracy and
 fault-triggered protection remain to be validated.
+
+## Sensor fault injection and shutdown validation
+
+A controlled software fault was injected during
+the 50% PWM phase, with the motor disconnected.
+
+Results:
+- Fault detected and latched.
+- STBY returned to LOW.
+- Both PWM compare registers returned to zero.
+- 11 telemetry samples recorded.
+- Last sample status: HAL_ERROR.
+- Logic analyzer confirmed early shutdown after
+  approximately 1.1 seconds instead of 2.5 seconds.
+
+Fault injection is disabled by default.
+
+Regression test:
+- 25 telemetry samples recorded.
+- No fault latched.
+- Normal sequence completed.
+
+This validates the control response to a simulated
+sensor fault, not a physical I2C bus failure.
+
+Logic analyzer evidence:
+tests/Fault_Injection_INA219_2027-01-01.sr
+tests/Fault_Injection_INA219_2027-01-01.pvs

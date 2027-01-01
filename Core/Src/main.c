@@ -54,6 +54,7 @@ typedef struct
 #define RPM_SAMPLE_PERIOD_MS 100U
 #define RPM_LOG_CAPACITY 32U
 
+#define INA219_FAULT_INJECTION_TEST 0U
 
 /* USER CODE END PD */
 
@@ -92,6 +93,12 @@ volatile HAL_StatusTypeDef ina219_meas_status = HAL_BUSY;
 
 volatile uint32_t ina219_sample_count = 0;
 volatile uint32_t ina219_error_count = 0;
+
+volatile uint8_t motor_fault_latched = 0;
+
+volatile HAL_StatusTypeDef motor_fault_status = HAL_OK;
+
+volatile uint32_t motor_fault_time_ms = 0;
 
 /* USER CODE END PV */
 
@@ -228,6 +235,8 @@ int main(void)
               ina219_meas_status = INA219_ReadMeasurements(
                   &hi2c1, &sample);
 
+
+
               if (ina219_meas_status == HAL_OK)
               {
                   ina219_measurements = sample;
@@ -327,6 +336,18 @@ int main(void)
                 &hi2c1, &electrical_sample);
         }
 
+        // Fault injection test
+        #if INA219_FAULT_INJECTION_TEST
+        if (motor_state == MOTOR_RUN &&
+            (now - state_start_ms) >= 500U)
+        {
+            ina219_meas_status = HAL_ERROR;
+
+            electrical_sample =
+                (INA219_Measurements_t){0};
+        }
+        #endif
+
         if (ina219_meas_status == HAL_OK)
         {
             ina219_measurements = electrical_sample;
@@ -336,7 +357,6 @@ int main(void)
         {
             ina219_error_count++;
         }
-
 
         // Record RPM during the motor test
         if ((motor_state == MOTOR_BOOST ||
@@ -388,6 +408,10 @@ int main(void)
 
         __HAL_TIM_SET_COMPARE(
             &htim1, TIM_CHANNEL_2, 0);
+
+        motor_fault_latched = 1U;
+        motor_fault_status = ina219_meas_status;
+        motor_fault_time_ms = HAL_GetTick();
 
         motor_state = MOTOR_DONE;
     }
