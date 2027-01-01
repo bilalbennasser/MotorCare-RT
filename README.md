@@ -156,3 +156,34 @@ encoder calibration of 813.4 counts per output revolution.
 Evidence:
 - tests/RPM_Crosscheck_TIM2_LA_2026-12-30.csv
 - tests/RPM_Crosscheck_TIM2_LA_2026-12-30.sr
+
+## INA219 current and voltage monitoring
+
+- Custom C driver using STM32 HAL I2C.
+- I2C1 at 100 kHz: PB8 (SCL), PB9 (SDA).
+- INA219 address: 0x40.
+- Register read/write and configuration verified.
+- Bus voltage range: 16 V.
+- Shunt voltage range: +/-320 mV.
+- Hardware averaging: 16 samples.
+- Empirical calibration register: 3280.
+- Current LSB: 100 uA.
+
+### Experimental calibration results
+
+| Test | INA219 | Multimeter |
+|---|---:|---:|
+| Before calibration | 28.1 mA | 22.5 mA |
+| After calibration at 5 V | 20.3 mA | 20.3 mA |
+| After calibration at 3.3 V | 14.7 mA | 14.7 mA |
+
+Tests performed with a measured 220-ohm resistor.
+
+The nominal calibration produced a systematic current
+measurement discrepancy. An empirical correction was
+applied and checked at two low-current operating points.
+
+Motor-current accuracy and protection thresholds
+remain to be validated.
+
+Test data: tests/INA219_Calibration_2027-01-01.csv

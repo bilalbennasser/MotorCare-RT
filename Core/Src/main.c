@@ -16,9 +16,9 @@
   ******************************************************************************
   */
 /* USER CODE END Header */
-
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "i2c.h"
 #include "tim.h"
 #include "gpio.h"
 
@@ -26,6 +26,7 @@
 /* USER CODE BEGIN Includes */
 
 #include <stdint.h>
+#include "ina219.h"
 
 /* USER CODE END Includes */
 
@@ -50,14 +51,17 @@ typedef struct
 #define RPM_SAMPLE_PERIOD_MS 100U
 #define RPM_LOG_CAPACITY 32U
 
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
+
 /* USER CODE BEGIN PM */
 
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+
 /* USER CODE BEGIN PV */
 
 volatile float motor_rpm = 0.0f;
@@ -67,11 +71,26 @@ volatile uint32_t rpm_dt_ms = 0;
 volatile RpmSample_t rpm_log[RPM_LOG_CAPACITY];
 volatile uint32_t rpm_log_count = 0;
 
+volatile HAL_StatusTypeDef ina219_status = HAL_BUSY;
+volatile uint32_t ina219_i2c_error = 0;
+
+volatile uint16_t ina219_config = 0;
+volatile HAL_StatusTypeDef ina219_read_status = HAL_BUSY;
+
+volatile HAL_StatusTypeDef ina219_init_status = HAL_BUSY;
+
+volatile HAL_StatusTypeDef ina219_cal_read_status = HAL_BUSY;
+
+volatile uint16_t ina219_calibration = 0;
+
+volatile INA219_Measurements_t ina219_measurements;
+
+volatile HAL_StatusTypeDef ina219_meas_status = HAL_BUSY;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
-
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -87,6 +106,7 @@ void SystemClock_Config(void);
   */
 int main(void)
 {
+
   /* USER CODE BEGIN 1 */
 
   /* USER CODE END 1 */
@@ -111,7 +131,7 @@ int main(void)
   MX_GPIO_Init();
   MX_TIM1_Init();
   MX_TIM2_Init();
-
+  MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
 
   // Keep motor driver disabled
@@ -146,12 +166,76 @@ int main(void)
       Error_Handler();
   }
 
+
+  // Check INA219 I2C communication
+  ina219_status = HAL_I2C_IsDeviceReady(
+      &hi2c1,
+      INA219_ADDR_7BIT << 1,
+      3,
+      100
+  );
+
+  ina219_i2c_error = HAL_I2C_GetError(&hi2c1);
+
+
+  uint16_t config_value = 0;
+  uint16_t cal_value = 0;
+
+  if (ina219_status == HAL_OK)
+  {
+      ina219_init_status = INA219_Init(&hi2c1);
+
+      if (ina219_init_status == HAL_OK)
+      {
+          // Verify configuration register
+          ina219_read_status = INA219_ReadRegister(
+              &hi2c1,
+              INA219_REG_CONFIG,
+              &config_value);
+
+          if (ina219_read_status == HAL_OK)
+          {
+              ina219_config = config_value;
+          }
+
+          // Verify calibration register
+          ina219_cal_read_status = INA219_ReadRegister(
+              &hi2c1,
+              INA219_REG_CALIBRATION,
+              &cal_value);
+
+          if (ina219_cal_read_status == HAL_OK)
+          {
+              ina219_calibration = cal_value;
+          }
+
+          if (ina219_init_status == HAL_OK &&
+              ina219_read_status == HAL_OK &&
+              ina219_cal_read_status == HAL_OK &&
+              ina219_config == INA219_CONFIG_VALUE &&
+              ina219_calibration == INA219_CAL_VALUE)
+          {
+              INA219_Measurements_t sample = {0};
+
+              HAL_Delay(100);
+
+              ina219_meas_status = INA219_ReadMeasurements(
+                  &hi2c1, &sample);
+
+              if (ina219_meas_status == HAL_OK)
+              {
+                  ina219_measurements = sample;
+              }
+          }
+      }
+  }
+
   /* USER CODE END 2 */
 
   /* Initialize leds */
   BSP_LED_Init(LED2);
 
-  /* Initialize USER push-button */
+  /* Initialize USER push-button, will be used to trigger an interrupt each time it's pressed.*/
   BSP_PB_Init(BUTTON_USER, BUTTON_MODE_EXTI);
 
   /* Infinite loop */
@@ -367,17 +451,14 @@ void SystemClock_Config(void)
   /** Configure the main internal regulator output voltage
   */
   __HAL_RCC_PWR_CLK_ENABLE();
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE3);
 
-  __HAL_PWR_VOLTAGESCALING_CONFIG(
-      PWR_REGULATOR_VOLTAGE_SCALE3);
-
-  /** Initializes the RCC Oscillators
+  /** Initializes the RCC Oscillators according to the specified parameters
+  * in the RCC_OscInitTypeDef structure.
   */
   RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
   RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.HSICalibrationValue =
-      RCC_HSICALIBRATION_DEFAULT;
-
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
   RCC_OscInitStruct.PLL.PLLM = 16;
@@ -385,29 +466,23 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV4;
   RCC_OscInitStruct.PLL.PLLQ = 2;
   RCC_OscInitStruct.PLL.PLLR = 2;
-
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
-      Error_Handler();
+    Error_Handler();
   }
 
   /** Initializes the CPU, AHB and APB buses clocks
   */
-  RCC_ClkInitStruct.ClockType =
-      RCC_CLOCKTYPE_HCLK |
-      RCC_CLOCKTYPE_SYSCLK |
-      RCC_CLOCKTYPE_PCLK1 |
-      RCC_CLOCKTYPE_PCLK2;
-
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
   RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct,
-                          FLASH_LATENCY_2) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
   {
-      Error_Handler();
+    Error_Handler();
   }
 }
 
@@ -416,7 +491,7 @@ void SystemClock_Config(void)
 /* USER CODE END 4 */
 
 /**
-  * @brief This function is executed in case of error occurrence.
+  * @brief  This function is executed in case of error occurrence.
   * @retval None
   */
 void Error_Handler(void)
@@ -431,14 +506,12 @@ void Error_Handler(void)
 
   /* USER CODE END Error_Handler_Debug */
 }
-
 #ifdef USE_FULL_ASSERT
-
 /**
-  * @brief Reports the name of the source file and the source line number
-  *        where the assert_param error has occurred.
-  * @param file: pointer to the source file name
-  * @param line: assert_param error line source number
+  * @brief  Reports the name of the source file and the source line number
+  *         where the assert_param error has occurred.
+  * @param  file: pointer to the source file name
+  * @param  line: assert_param error line source number
   * @retval None
   */
 void assert_failed(uint8_t *file, uint32_t line)
@@ -447,5 +520,4 @@ void assert_failed(uint8_t *file, uint32_t line)
 
   /* USER CODE END 6 */
 }
-
 #endif /* USE_FULL_ASSERT */

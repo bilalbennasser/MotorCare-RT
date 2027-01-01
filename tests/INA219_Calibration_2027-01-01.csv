@@ -1,0 +1,4 @@
+test,config_hex,calibration,bus_v,shunt_mv,ina219_current_ma,multimeter_current_ma,power_mw
+before_calibration,0x0667,4096,4.924,2.81,28.1,22.5,138.3644
+after_calibration_5V,0x0667,3280,4.472,2.53,20.3,20.3,90.7816
+after_calibration_3V3,0x1E67,3280,3.264,1.83,14.7,14.7,47.9808
