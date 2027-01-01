@@ -187,3 +187,33 @@ Motor-current accuracy and protection thresholds
 remain to be validated.
 
 Test data: tests/INA219_Calibration_2027-01-01.csv
+
+## Periodic motor telemetry
+
+Motor speed and electrical measurements are recorded
+every 100 ms in a shared RAM buffer.
+
+- Signed RPM and encoder delta
+- PWM duty cycle
+- Bus voltage, supply current and calculated power
+- INA219 measurement status
+- Motor shutdown on invalid sensor readings implemented
+
+### First instrumented motor test
+
+- 25 valid samples, zero reported I2C errors.
+- Maximum sampled speed: 410.13 RPM.
+- Maximum sampled supply current: 255.4 mA.
+- Minimum bus voltage: 4.388 V.
+- Maximum calculated power: 1.121 W.
+- Final speed at 50% PWM: approximately 72.3 RPM.
+- Automatic timed stop confirmed.
+
+Test data: tests/Motor_Telemetry_2027-01-01.csv
+
+An I2C BUSY condition was observed during power-supply
+hot-plugging. Initialization with a stable supply
+allowed the subsequent tests to complete.
+
+Automatic I2C recovery, motor-current accuracy and
+fault-triggered protection remain to be validated.

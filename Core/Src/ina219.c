@@ -6,6 +6,15 @@
  */
 #include "ina219.h"
 
+
+volatile uint16_t ina219_debug_bus_raw = 0;
+
+volatile HAL_StatusTypeDef ina219_debug_bus_status =
+    HAL_BUSY;
+
+volatile uint32_t ina219_cnvr_miss_count = 0;
+
+
 HAL_StatusTypeDef INA219_ReadRegister(
     I2C_HandleTypeDef *hi2c,
     uint8_t reg,
@@ -25,7 +34,7 @@ HAL_StatusTypeDef INA219_ReadRegister(
         I2C_MEMADD_SIZE_8BIT,
         data,
         2,
-        100);
+        5);
 
     if (status == HAL_OK)
     {
@@ -104,6 +113,9 @@ HAL_StatusTypeDef INA219_ReadMeasurements(
     status = INA219_ReadRegister(
         hi2c, INA219_REG_BUS_VOLTAGE, &bus_raw);
 
+    ina219_debug_bus_status = status;
+    ina219_debug_bus_raw = bus_raw;
+
     if (status != HAL_OK)
         return status;
 
@@ -113,8 +125,10 @@ HAL_StatusTypeDef INA219_ReadMeasurements(
 
     // Check conversion ready
     if (!(bus_raw & 0x0002U))
+    {
+        ina219_cnvr_miss_count++;
         return HAL_BUSY;
-
+    }
     // Read shunt voltage
     status = INA219_ReadRegister(
         hi2c, INA219_REG_SHUNT_VOLTAGE, &shunt_raw);

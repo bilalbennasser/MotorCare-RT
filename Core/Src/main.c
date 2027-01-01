@@ -40,8 +40,11 @@ typedef struct
     int32_t delta;
     float rpm;
     uint8_t duty_percent;
-} RpmSample_t;
 
+    INA219_Measurements_t electrical;
+    HAL_StatusTypeDef electrical_status;
+
+} RpmSample_t;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -86,6 +89,9 @@ volatile uint16_t ina219_calibration = 0;
 volatile INA219_Measurements_t ina219_measurements;
 
 volatile HAL_StatusTypeDef ina219_meas_status = HAL_BUSY;
+
+volatile uint32_t ina219_sample_count = 0;
+volatile uint32_t ina219_error_count = 0;
 
 /* USER CODE END PV */
 
@@ -304,6 +310,34 @@ int main(void)
                     (ENCODER_COUNTS_PER_REV *
                      (float)elapsed_ms);
 
+
+
+        // Periodic electrical measurement
+        INA219_Measurements_t electrical_sample = {0};
+
+        ina219_meas_status = HAL_ERROR;
+
+        if (ina219_init_status == HAL_OK &&
+            ina219_read_status == HAL_OK &&
+            ina219_cal_read_status == HAL_OK &&
+            ina219_config == INA219_CONFIG_VALUE &&
+            ina219_calibration == INA219_CAL_VALUE)
+        {
+            ina219_meas_status = INA219_ReadMeasurements(
+                &hi2c1, &electrical_sample);
+        }
+
+        if (ina219_meas_status == HAL_OK)
+        {
+            ina219_measurements = electrical_sample;
+            ina219_sample_count++;
+        }
+        else
+        {
+            ina219_error_count++;
+        }
+
+
         // Record RPM during the motor test
         if ((motor_state == MOTOR_BOOST ||
              motor_state == MOTOR_RUN) &&
@@ -319,6 +353,10 @@ int main(void)
             rpm_log[i].duty_percent =
                 (motor_state == MOTOR_BOOST) ? 100U : 50U;
 
+            rpm_log[i].electrical = electrical_sample;
+
+            rpm_log[i].electrical_status = ina219_meas_status;
+
             rpm_log_count++;
         }
 
@@ -331,16 +369,38 @@ int main(void)
     // NON-BLOCKING MOTOR STATE MACHINE
     // ==============================================
 
+
+
+    now = HAL_GetTick();
+
+    // Stop safely on sensor failure
+    if (ina219_meas_status != HAL_OK &&
+        motor_state != MOTOR_IDLE &&
+        motor_state != MOTOR_DONE)
+    {
+        HAL_GPIO_WritePin(
+            MOTOR_STBY_GPIO_Port,
+            MOTOR_STBY_Pin,
+            GPIO_PIN_RESET);
+
+        __HAL_TIM_SET_COMPARE(
+            &htim1, TIM_CHANNEL_1, 0);
+
+        __HAL_TIM_SET_COMPARE(
+            &htim1, TIM_CHANNEL_2, 0);
+
+        motor_state = MOTOR_DONE;
+    }
+
+
+
     switch (motor_state)
     {
         case MOTOR_IDLE:
 
-            if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
-                != button_idle)
-            {
-                state_start_ms = now;
-                motor_state = MOTOR_DEBOUNCE;
-            }
+        	if (ina219_meas_status == HAL_OK &&
+        	    HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
+        	        != button_idle)
 
             break;
 
