@@ -274,3 +274,22 @@ with zero sensor errors.
 Test report: [I2C Recovery Validation](tests/I2C_Recovery_2027-01-02.md)
 
 Physical stuck-low bus recovery remains unvalidated.
+
+## Software Overcurrent Protection
+
+- Separate provisional BOOST and RUN current thresholds.
+- Overcurrent confirmation using two consecutive samples.
+- Automatic PWM and STBY shutdown.
+- Fault reason, current and timestamp recording.
+- Latched fault and restart prevention.
+
+Controlled software fault injection was validated using
+debugger measurements and logic analyzer captures.
+
+The nominal powered-motor regression test completed
+without unwanted shutdown or INA219 communication errors.
+
+[Test report](tests/Overcurrent_Validation_2027-01-02.md)
+
+The thresholds are provisional and physical overcurrent
+protection performance remains unvalidated.

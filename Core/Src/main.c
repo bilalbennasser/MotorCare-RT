@@ -45,6 +45,17 @@ typedef struct
     HAL_StatusTypeDef electrical_status;
 
 } RpmSample_t;
+
+
+typedef enum
+{
+    MOTOR_FAULT_NONE = 0,
+    MOTOR_FAULT_SENSOR,
+    MOTOR_FAULT_OVERCURRENT
+} MotorFaultReason_t;
+
+
+
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -56,6 +67,12 @@ typedef struct
 
 #define INA219_FAULT_INJECTION_TEST 0U
 #define I2C_RECOVERY_TEST 0U
+
+#define MOTOR_OVERCURRENT_BOOST_A 0.40f
+#define MOTOR_OVERCURRENT_RUN_A 0.10f
+#define MOTOR_OVERCURRENT_CONFIRM_SAMPLES 2U
+
+#define MOTOR_OVERCURRENT_TEST 0U
 
 /* USER CODE END PD */
 
@@ -114,6 +131,16 @@ volatile uint8_t motor_rearm_required = 0;
 
 volatile uint32_t i2c_test_attempts = 0;
 volatile uint32_t i2c_test_last_error = 0;
+
+volatile MotorFaultReason_t motor_fault_reason = MOTOR_FAULT_NONE;
+
+volatile uint32_t motor_overcurrent_count = 0;
+
+volatile float motor_current_limit_a = 0.0f;
+volatile float motor_protection_current_a = 0.0f;
+volatile float motor_fault_current_a = 0.0f;
+
+volatile uint32_t motor_overcurrent_test_count = 0;
 
 /* USER CODE END PV */
 
@@ -484,6 +511,63 @@ int main(void)
             ina219_consecutive_errors++;
         }
 
+
+
+
+        // Overcurrent protection
+        if (motor_state == MOTOR_BOOST ||
+            motor_state == MOTOR_RUN)
+        {
+            if (ina219_meas_status == HAL_OK)
+            {
+                motor_current_limit_a =
+                    (motor_state == MOTOR_BOOST)
+                    ? MOTOR_OVERCURRENT_BOOST_A
+                    : MOTOR_OVERCURRENT_RUN_A;
+
+                // Absolute supply current
+                motor_protection_current_a =
+                    electrical_sample.current_a;
+
+                if (motor_protection_current_a < 0.0f)
+                {
+                    motor_protection_current_a =
+                        -motor_protection_current_a;
+                }
+
+        #if MOTOR_OVERCURRENT_TEST
+                if (motor_state == MOTOR_RUN &&
+                    (now - state_start_ms) >= 500U)
+                {
+                    // Simulated overcurrent for protection test
+                    motor_protection_current_a = 0.20f;
+                    motor_overcurrent_test_count++;
+                }
+        #endif
+
+                if (motor_protection_current_a >=
+                    motor_current_limit_a)
+                {
+                    if (motor_overcurrent_count <
+                        MOTOR_OVERCURRENT_CONFIRM_SAMPLES)
+                    {
+                        motor_overcurrent_count++;
+                    }
+                }
+                else
+                {
+                    motor_overcurrent_count = 0U;
+                }
+            }
+            else
+            {
+                motor_overcurrent_count = 0U;
+            }
+        }
+
+
+
+
         // Record RPM during the motor test
         if ((motor_state == MOTOR_BOOST ||
              motor_state == MOTOR_RUN) &&
@@ -519,8 +603,11 @@ int main(void)
 
     now = HAL_GetTick();
 
-    // Stop safely on sensor failure
-    if (ina219_meas_status != HAL_OK &&
+    // Stop motor on sensor failure or overcurrent
+
+    if ((ina219_meas_status != HAL_OK ||
+         motor_overcurrent_count >=
+         MOTOR_OVERCURRENT_CONFIRM_SAMPLES) &&
         motor_state != MOTOR_IDLE &&
         motor_state != MOTOR_DONE)
     {
@@ -539,8 +626,21 @@ int main(void)
         motor_fault_status = ina219_meas_status;
         motor_fault_time_ms = HAL_GetTick();
 
+        if (ina219_meas_status != HAL_OK)
+        {
+            motor_fault_reason = MOTOR_FAULT_SENSOR;
+            motor_fault_current_a = 0.0f;
+        }
+        else
+        {
+            motor_fault_reason = MOTOR_FAULT_OVERCURRENT;
+            motor_fault_current_a =
+                motor_protection_current_a;
+        }
+
         motor_state = MOTOR_DONE;
     }
+
 
 
     // Automatic I2C recovery with motor disabled
@@ -645,6 +745,7 @@ int main(void)
                                       TIM_CHANNEL_2, 2100);
 
                 state_start_ms = now;
+                motor_overcurrent_count = 0U;
                 motor_state = MOTOR_RUN;
             }
 
