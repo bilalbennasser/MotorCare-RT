@@ -293,3 +293,18 @@ without unwanted shutdown or INA219 communication errors.
 
 The thresholds are provisional and physical overcurrent
 protection performance remains unvalidated.
+
+## FreeRTOS Integration
+
+The existing validated motor control firmware was migrated
+to a CMSIS-RTOS v2 task using FreeRTOS, with TIM6 as HAL
+timebase and SysTick as the RTOS timebase.
+
+Scheduler startup, nominal motor operation, controlled
+sensor failure, overcurrent injection and I2C recovery
+were retested.
+
+[FreeRTOS integration report](tests/FreeRTOS_Integration_2027-01-02.md)
+
+This milestone uses a single application task.
+Multi-task architecture remains under development.

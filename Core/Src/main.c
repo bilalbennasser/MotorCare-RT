@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 #include "i2c.h"
 #include "tim.h"
 #include "gpio.h"
@@ -146,6 +147,7 @@ volatile uint32_t motor_overcurrent_test_count = 0;
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
+void MX_FREERTOS_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -365,434 +367,35 @@ int main(void)
 
   /* USER CODE END 2 */
 
+  /* Init scheduler */
+  osKernelInitialize();  /* Call init function for freertos objects (in cmsis_os2.c) */
+  MX_FREERTOS_Init();
+
   /* Initialize leds */
   BSP_LED_Init(LED2);
 
   /* Initialize USER push-button, will be used to trigger an interrupt each time it's pressed.*/
   BSP_PB_Init(BUTTON_USER, BUTTON_MODE_EXTI);
 
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
+
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-
-  // Motor finite state machine
-  typedef enum
-  {
-      MOTOR_IDLE,
-      MOTOR_DEBOUNCE,
-      MOTOR_WAKEUP,
-      MOTOR_BOOST,
-      MOTOR_RUN,
-      MOTOR_DONE
-  } MotorState_t;
-
-  MotorState_t motor_state = MOTOR_IDLE;
-
-  uint32_t state_start_ms = 0;
-
-  // Read initial button state
-  GPIO_PinState button_idle =
-      HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13);
-
-  // Initialize RPM measurement
-  uint32_t rpm_last_count = __HAL_TIM_GET_COUNTER(&htim2);
-  uint32_t rpm_last_ms = HAL_GetTick();
-
   while (1)
   {
-    /* USER CODE END WHILE */
+      /* USER CODE END WHILE */
 
-    /* USER CODE BEGIN 3 */
 
-    uint32_t now = HAL_GetTick();
+      /* USER CODE BEGIN 3 */
 
-    // ==============================================
-    // PERIODIC RPM MEASUREMENT
-    // ==============================================
 
-    uint32_t elapsed_ms = now - rpm_last_ms;
-
-    if (elapsed_ms >= RPM_SAMPLE_PERIOD_MS)
-    {
-        uint32_t count_now = __HAL_TIM_GET_COUNTER(&htim2);
-
-        // Unsigned difference with 32-bit rollover
-        uint32_t raw_delta = count_now - rpm_last_count;
-
-        // Convert modular difference to signed counts
-        if (raw_delta <= INT32_MAX)
-        {
-            encoder_delta = (int32_t)raw_delta;
-        }
-        else
-        {
-            encoder_delta =
-                -1 - (int32_t)(UINT32_MAX - raw_delta);
-        }
-
-        // Actual sampling interval
-        rpm_dt_ms = elapsed_ms;
-
-        // Signed output shaft speed in RPM
-        motor_rpm = ((float)encoder_delta * 60000.0f) /
-                    (ENCODER_COUNTS_PER_REV *
-                     (float)elapsed_ms);
-
-
-
-        // Periodic electrical measurement
-        INA219_Measurements_t electrical_sample = {0};
-
-        ina219_meas_status = HAL_ERROR;
-
-        if (ina219_init_status == HAL_OK &&
-            ina219_read_status == HAL_OK &&
-            ina219_cal_read_status == HAL_OK &&
-            ina219_config == INA219_CONFIG_VALUE &&
-            ina219_calibration == INA219_CAL_VALUE)
-        {
-        #if I2C_RECOVERY_TEST
-            if (ina219_sample_count >= 20U &&
-                i2c_recovery_attempts == 0U &&
-                i2c_test_attempts < 3U)
-            {
-                uint8_t test_data[2] = {0};
-
-                i2c_test_attempts++;
-
-                ina219_meas_status = HAL_I2C_Mem_Read(
-                    &hi2c1,
-                    0x41U << 1,
-                    INA219_REG_CONFIG,
-                    I2C_MEMADD_SIZE_8BIT,
-                    test_data,
-                    2,
-                    5);
-
-                i2c_test_last_error =
-                    HAL_I2C_GetError(&hi2c1);
-
-                // Unexpected ACK: read the actual sensor
-                if (ina219_meas_status == HAL_OK)
-                {
-                    ina219_meas_status =
-                        INA219_ReadMeasurements(
-                            &hi2c1, &electrical_sample);
-                }
-            }
-            else
-        #endif
-            {
-                ina219_meas_status = INA219_ReadMeasurements(
-                    &hi2c1, &electrical_sample);
-            }
-        }
-
-        // Fault injection test
-        #if INA219_FAULT_INJECTION_TEST
-        if (motor_state == MOTOR_RUN &&
-            (now - state_start_ms) >= 500U)
-        {
-            ina219_meas_status = HAL_ERROR;
-
-            electrical_sample =
-                (INA219_Measurements_t){0};
-        }
-        #endif
-
-        if (ina219_meas_status == HAL_OK)
-        {
-            ina219_measurements = electrical_sample;
-            ina219_sample_count++;
-            ina219_consecutive_errors = 0;
-        }
-        else
-        {
-            ina219_error_count++;
-            ina219_consecutive_errors++;
-        }
-
-
-
-
-        // Overcurrent protection
-        if (motor_state == MOTOR_BOOST ||
-            motor_state == MOTOR_RUN)
-        {
-            if (ina219_meas_status == HAL_OK)
-            {
-                motor_current_limit_a =
-                    (motor_state == MOTOR_BOOST)
-                    ? MOTOR_OVERCURRENT_BOOST_A
-                    : MOTOR_OVERCURRENT_RUN_A;
-
-                // Absolute supply current
-                motor_protection_current_a =
-                    electrical_sample.current_a;
-
-                if (motor_protection_current_a < 0.0f)
-                {
-                    motor_protection_current_a =
-                        -motor_protection_current_a;
-                }
-
-        #if MOTOR_OVERCURRENT_TEST
-                if (motor_state == MOTOR_RUN &&
-                    (now - state_start_ms) >= 500U)
-                {
-                    // Simulated overcurrent for protection test
-                    motor_protection_current_a = 0.20f;
-                    motor_overcurrent_test_count++;
-                }
-        #endif
-
-                if (motor_protection_current_a >=
-                    motor_current_limit_a)
-                {
-                    if (motor_overcurrent_count <
-                        MOTOR_OVERCURRENT_CONFIRM_SAMPLES)
-                    {
-                        motor_overcurrent_count++;
-                    }
-                }
-                else
-                {
-                    motor_overcurrent_count = 0U;
-                }
-            }
-            else
-            {
-                motor_overcurrent_count = 0U;
-            }
-        }
-
-
-
-
-        // Record RPM during the motor test
-        if ((motor_state == MOTOR_BOOST ||
-             motor_state == MOTOR_RUN) &&
-            rpm_log_count < RPM_LOG_CAPACITY)
-        {
-            uint32_t i = rpm_log_count;
-
-            rpm_log[i].time_ms = now;
-            rpm_log[i].dt_ms = elapsed_ms;
-            rpm_log[i].delta = encoder_delta;
-            rpm_log[i].rpm = motor_rpm;
-
-            rpm_log[i].duty_percent =
-                (motor_state == MOTOR_BOOST) ? 100U : 50U;
-
-            rpm_log[i].electrical = electrical_sample;
-
-            rpm_log[i].electrical_status = ina219_meas_status;
-
-            rpm_log_count++;
-        }
-
-        // Prepare next measurement
-        rpm_last_count = count_now;
-        rpm_last_ms = now;
-    }
-
-    // ==============================================
-    // NON-BLOCKING MOTOR STATE MACHINE
-    // ==============================================
-
-
-
-    now = HAL_GetTick();
-
-    // Stop motor on sensor failure or overcurrent
-
-    if ((ina219_meas_status != HAL_OK ||
-         motor_overcurrent_count >=
-         MOTOR_OVERCURRENT_CONFIRM_SAMPLES) &&
-        motor_state != MOTOR_IDLE &&
-        motor_state != MOTOR_DONE)
-    {
-        HAL_GPIO_WritePin(
-            MOTOR_STBY_GPIO_Port,
-            MOTOR_STBY_Pin,
-            GPIO_PIN_RESET);
-
-        __HAL_TIM_SET_COMPARE(
-            &htim1, TIM_CHANNEL_1, 0);
-
-        __HAL_TIM_SET_COMPARE(
-            &htim1, TIM_CHANNEL_2, 0);
-
-        motor_fault_latched = 1U;
-        motor_fault_status = ina219_meas_status;
-        motor_fault_time_ms = HAL_GetTick();
-
-        if (ina219_meas_status != HAL_OK)
-        {
-            motor_fault_reason = MOTOR_FAULT_SENSOR;
-            motor_fault_current_a = 0.0f;
-        }
-        else
-        {
-            motor_fault_reason = MOTOR_FAULT_OVERCURRENT;
-            motor_fault_current_a =
-                motor_protection_current_a;
-        }
-
-        motor_state = MOTOR_DONE;
-    }
-
-
-
-    // Automatic I2C recovery with motor disabled
-    if (ina219_consecutive_errors >= 3U &&
-        (motor_state == MOTOR_IDLE ||
-         motor_state == MOTOR_DONE) &&
-        HAL_GPIO_ReadPin(
-            MOTOR_STBY_GPIO_Port,
-            MOTOR_STBY_Pin) == GPIO_PIN_RESET &&
-        __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) == 0U &&
-        __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_2) == 0U &&
-        (now - i2c_last_recovery_ms) >= 500U)
-    {
-        i2c_last_recovery_ms = now;
-
-        motor_rearm_required = 1U;
-        i2c_recovery_attempts++;
-
-        i2c_recovery_status = INA219_Recover();
-
-        ina219_meas_status = i2c_recovery_status;
-
-        if (i2c_recovery_status == HAL_OK)
-        {
-            i2c_recovery_successes++;
-            ina219_consecutive_errors = 0;
-        }
-
-        now = HAL_GetTick();
-    }
-
-
-
-    switch (motor_state)
-    {
-    case MOTOR_IDLE:
-
-        if (motor_rearm_required)
-        {
-            if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
-                == button_idle)
-            {
-                motor_rearm_required = 0U;
-            }
-
-            break;
-        }
-
-        if (ina219_meas_status == HAL_OK &&
-            HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
-                != button_idle)
-        {
-            state_start_ms = now;
-            motor_state = MOTOR_DEBOUNCE;
-        }
-
-        break;
-
-    case MOTOR_DEBOUNCE:
-
-            if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
-                == button_idle)
-            {
-                motor_state = MOTOR_IDLE;
-            }
-            else if ((now - state_start_ms) >= 30U)
-            {
-                // Enable motor driver
-                HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
-                                  MOTOR_STBY_Pin,
-                                  GPIO_PIN_SET);
-
-                state_start_ms = now;
-                motor_state = MOTOR_WAKEUP;
-            }
-
-            break;
-
-        case MOTOR_WAKEUP:
-
-            if ((now - state_start_ms) >= 2U)
-            {
-                // Reverse direction, 100% PWM
-                __HAL_TIM_SET_COMPARE(&htim1,
-                                      TIM_CHANNEL_1, 0);
-
-                __HAL_TIM_SET_COMPARE(&htim1,
-                                      TIM_CHANNEL_2, 4200);
-
-                state_start_ms = now;
-                motor_state = MOTOR_BOOST;
-            }
-
-            break;
-
-        case MOTOR_BOOST:
-
-            if ((now - state_start_ms) >= 500U)
-            {
-                // Reduce PWM to 50%
-                __HAL_TIM_SET_COMPARE(&htim1,
-                                      TIM_CHANNEL_2, 2100);
-
-                state_start_ms = now;
-                motor_overcurrent_count = 0U;
-                motor_state = MOTOR_RUN;
-            }
-
-            break;
-
-        case MOTOR_RUN:
-
-            if ((now - state_start_ms) >= 2000U)
-            {
-                // Disable motor driver
-                HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
-                                  MOTOR_STBY_Pin,
-                                  GPIO_PIN_RESET);
-
-                __HAL_TIM_SET_COMPARE(&htim1,
-                                      TIM_CHANNEL_1, 0);
-
-                __HAL_TIM_SET_COMPARE(&htim1,
-                                      TIM_CHANNEL_2, 0);
-
-                motor_state = MOTOR_DONE;
-            }
-
-            break;
-
-        case MOTOR_DONE:
-
-            // One-shot test completed
-            break;
-
-        default:
-
-            // Disable driver on invalid state
-            HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
-                              MOTOR_STBY_Pin,
-                              GPIO_PIN_RESET);
-
-            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
-            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
-
-            motor_state = MOTOR_DONE;
-
-            break;
-    }
   }
-
   /* USER CODE END 3 */
+
+
 }
 
 /**
@@ -844,7 +447,460 @@ void SystemClock_Config(void)
 
 /* USER CODE BEGIN 4 */
 
+
+void MotorCare_Run(void)
+{
+
+
+	// Motor finite state machine
+	  typedef enum
+	  {
+	      MOTOR_IDLE,
+	      MOTOR_DEBOUNCE,
+	      MOTOR_WAKEUP,
+	      MOTOR_BOOST,
+	      MOTOR_RUN,
+	      MOTOR_DONE
+	  } MotorState_t;
+
+	  MotorState_t motor_state = MOTOR_IDLE;
+
+	  uint32_t state_start_ms = 0;
+
+	  // Read initial button state
+	  GPIO_PinState button_idle =
+	      HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13);
+
+	  // Initialize RPM measurement
+	  uint32_t rpm_last_count = __HAL_TIM_GET_COUNTER(&htim2);
+	  uint32_t rpm_last_ms = HAL_GetTick();
+
+	  while (1)
+	  {
+
+
+
+
+	    uint32_t now = HAL_GetTick();
+
+	    // ==============================================
+	    // PERIODIC RPM MEASUREMENT
+	    // ==============================================
+
+	    uint32_t elapsed_ms = now - rpm_last_ms;
+
+	    if (elapsed_ms >= RPM_SAMPLE_PERIOD_MS)
+	    {
+	        uint32_t count_now = __HAL_TIM_GET_COUNTER(&htim2);
+
+	        // Unsigned difference with 32-bit rollover
+	        uint32_t raw_delta = count_now - rpm_last_count;
+
+	        // Convert modular difference to signed counts
+	        if (raw_delta <= INT32_MAX)
+	        {
+	            encoder_delta = (int32_t)raw_delta;
+	        }
+	        else
+	        {
+	            encoder_delta =
+	                -1 - (int32_t)(UINT32_MAX - raw_delta);
+	        }
+
+	        // Actual sampling interval
+	        rpm_dt_ms = elapsed_ms;
+
+	        // Signed output shaft speed in RPM
+	        motor_rpm = ((float)encoder_delta * 60000.0f) /
+	                    (ENCODER_COUNTS_PER_REV *
+	                     (float)elapsed_ms);
+
+
+
+	        // Periodic electrical measurement
+	        INA219_Measurements_t electrical_sample = {0};
+
+	        ina219_meas_status = HAL_ERROR;
+
+	        if (ina219_init_status == HAL_OK &&
+	            ina219_read_status == HAL_OK &&
+	            ina219_cal_read_status == HAL_OK &&
+	            ina219_config == INA219_CONFIG_VALUE &&
+	            ina219_calibration == INA219_CAL_VALUE)
+	        {
+	        #if I2C_RECOVERY_TEST
+	            if (ina219_sample_count >= 20U &&
+	                i2c_recovery_attempts == 0U &&
+	                i2c_test_attempts < 3U)
+	            {
+	                uint8_t test_data[2] = {0};
+
+	                i2c_test_attempts++;
+
+	                ina219_meas_status = HAL_I2C_Mem_Read(
+	                    &hi2c1,
+	                    0x41U << 1,
+	                    INA219_REG_CONFIG,
+	                    I2C_MEMADD_SIZE_8BIT,
+	                    test_data,
+	                    2,
+	                    5);
+
+	                i2c_test_last_error =
+	                    HAL_I2C_GetError(&hi2c1);
+
+	                // Unexpected ACK: read the actual sensor
+	                if (ina219_meas_status == HAL_OK)
+	                {
+	                    ina219_meas_status =
+	                        INA219_ReadMeasurements(
+	                            &hi2c1, &electrical_sample);
+	                }
+	            }
+	            else
+	        #endif
+	            {
+	                ina219_meas_status = INA219_ReadMeasurements(
+	                    &hi2c1, &electrical_sample);
+	            }
+	        }
+
+	        // Fault injection test
+	        #if INA219_FAULT_INJECTION_TEST
+	        if (motor_state == MOTOR_RUN &&
+	            (now - state_start_ms) >= 500U)
+	        {
+	            ina219_meas_status = HAL_ERROR;
+
+	            electrical_sample =
+	                (INA219_Measurements_t){0};
+	        }
+	        #endif
+
+	        if (ina219_meas_status == HAL_OK)
+	        {
+	            ina219_measurements = electrical_sample;
+	            ina219_sample_count++;
+	            ina219_consecutive_errors = 0;
+	        }
+	        else
+	        {
+	            ina219_error_count++;
+	            ina219_consecutive_errors++;
+	        }
+
+
+
+
+	        // Overcurrent protection
+	        if (motor_state == MOTOR_BOOST ||
+	            motor_state == MOTOR_RUN)
+	        {
+	            if (ina219_meas_status == HAL_OK)
+	            {
+	                motor_current_limit_a =
+	                    (motor_state == MOTOR_BOOST)
+	                    ? MOTOR_OVERCURRENT_BOOST_A
+	                    : MOTOR_OVERCURRENT_RUN_A;
+
+	                // Absolute supply current
+	                motor_protection_current_a =
+	                    electrical_sample.current_a;
+
+	                if (motor_protection_current_a < 0.0f)
+	                {
+	                    motor_protection_current_a =
+	                        -motor_protection_current_a;
+	                }
+
+	        #if MOTOR_OVERCURRENT_TEST
+	                if (motor_state == MOTOR_RUN &&
+	                    (now - state_start_ms) >= 500U)
+	                {
+	                    // Simulated overcurrent for protection test
+	                    motor_protection_current_a = 0.20f;
+	                    motor_overcurrent_test_count++;
+	                }
+	        #endif
+
+	                if (motor_protection_current_a >=
+	                    motor_current_limit_a)
+	                {
+	                    if (motor_overcurrent_count <
+	                        MOTOR_OVERCURRENT_CONFIRM_SAMPLES)
+	                    {
+	                        motor_overcurrent_count++;
+	                    }
+	                }
+	                else
+	                {
+	                    motor_overcurrent_count = 0U;
+	                }
+	            }
+	            else
+	            {
+	                motor_overcurrent_count = 0U;
+	            }
+	        }
+
+
+
+
+	        // Record RPM during the motor test
+	        if ((motor_state == MOTOR_BOOST ||
+	             motor_state == MOTOR_RUN) &&
+	            rpm_log_count < RPM_LOG_CAPACITY)
+	        {
+	            uint32_t i = rpm_log_count;
+
+	            rpm_log[i].time_ms = now;
+	            rpm_log[i].dt_ms = elapsed_ms;
+	            rpm_log[i].delta = encoder_delta;
+	            rpm_log[i].rpm = motor_rpm;
+
+	            rpm_log[i].duty_percent =
+	                (motor_state == MOTOR_BOOST) ? 100U : 50U;
+
+	            rpm_log[i].electrical = electrical_sample;
+
+	            rpm_log[i].electrical_status = ina219_meas_status;
+
+	            rpm_log_count++;
+	        }
+
+	        // Prepare next measurement
+	        rpm_last_count = count_now;
+	        rpm_last_ms = now;
+	    }
+
+	    // ==============================================
+	    // NON-BLOCKING MOTOR STATE MACHINE
+	    // ==============================================
+
+
+
+	    now = HAL_GetTick();
+
+	    // Stop motor on sensor failure or overcurrent
+
+	    if ((ina219_meas_status != HAL_OK ||
+	         motor_overcurrent_count >=
+	         MOTOR_OVERCURRENT_CONFIRM_SAMPLES) &&
+	        motor_state != MOTOR_IDLE &&
+	        motor_state != MOTOR_DONE)
+	    {
+	        HAL_GPIO_WritePin(
+	            MOTOR_STBY_GPIO_Port,
+	            MOTOR_STBY_Pin,
+	            GPIO_PIN_RESET);
+
+	        __HAL_TIM_SET_COMPARE(
+	            &htim1, TIM_CHANNEL_1, 0);
+
+	        __HAL_TIM_SET_COMPARE(
+	            &htim1, TIM_CHANNEL_2, 0);
+
+	        motor_fault_latched = 1U;
+	        motor_fault_status = ina219_meas_status;
+	        motor_fault_time_ms = HAL_GetTick();
+
+	        if (ina219_meas_status != HAL_OK)
+	        {
+	            motor_fault_reason = MOTOR_FAULT_SENSOR;
+	            motor_fault_current_a = 0.0f;
+	        }
+	        else
+	        {
+	            motor_fault_reason = MOTOR_FAULT_OVERCURRENT;
+	            motor_fault_current_a =
+	                motor_protection_current_a;
+	        }
+
+	        motor_state = MOTOR_DONE;
+	    }
+
+
+
+	    // Automatic I2C recovery with motor disabled
+	    if (ina219_consecutive_errors >= 3U &&
+	        (motor_state == MOTOR_IDLE ||
+	         motor_state == MOTOR_DONE) &&
+	        HAL_GPIO_ReadPin(
+	            MOTOR_STBY_GPIO_Port,
+	            MOTOR_STBY_Pin) == GPIO_PIN_RESET &&
+	        __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) == 0U &&
+	        __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_2) == 0U &&
+	        (now - i2c_last_recovery_ms) >= 500U)
+	    {
+	        i2c_last_recovery_ms = now;
+
+	        motor_rearm_required = 1U;
+	        i2c_recovery_attempts++;
+
+	        i2c_recovery_status = INA219_Recover();
+
+	        ina219_meas_status = i2c_recovery_status;
+
+	        if (i2c_recovery_status == HAL_OK)
+	        {
+	            i2c_recovery_successes++;
+	            ina219_consecutive_errors = 0;
+	        }
+
+	        now = HAL_GetTick();
+	    }
+
+
+
+	    switch (motor_state)
+	    {
+	    case MOTOR_IDLE:
+
+	        if (motor_rearm_required)
+	        {
+	            if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
+	                == button_idle)
+	            {
+	                motor_rearm_required = 0U;
+	            }
+
+	            break;
+	        }
+
+	        if (ina219_meas_status == HAL_OK &&
+	            HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
+	                != button_idle)
+	        {
+	            state_start_ms = now;
+	            motor_state = MOTOR_DEBOUNCE;
+	        }
+
+	        break;
+
+	    case MOTOR_DEBOUNCE:
+
+	            if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
+	                == button_idle)
+	            {
+	                motor_state = MOTOR_IDLE;
+	            }
+	            else if ((now - state_start_ms) >= 30U)
+	            {
+	                // Enable motor driver
+	                HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
+	                                  MOTOR_STBY_Pin,
+	                                  GPIO_PIN_SET);
+
+	                state_start_ms = now;
+	                motor_state = MOTOR_WAKEUP;
+	            }
+
+	            break;
+
+	        case MOTOR_WAKEUP:
+
+	            if ((now - state_start_ms) >= 2U)
+	            {
+	                // Reverse direction, 100% PWM
+	                __HAL_TIM_SET_COMPARE(&htim1,
+	                                      TIM_CHANNEL_1, 0);
+
+	                __HAL_TIM_SET_COMPARE(&htim1,
+	                                      TIM_CHANNEL_2, 4200);
+
+	                state_start_ms = now;
+	                motor_state = MOTOR_BOOST;
+	            }
+
+	            break;
+
+	        case MOTOR_BOOST:
+
+	            if ((now - state_start_ms) >= 500U)
+	            {
+	                // Reduce PWM to 50%
+	                __HAL_TIM_SET_COMPARE(&htim1,
+	                                      TIM_CHANNEL_2, 2100);
+
+	                state_start_ms = now;
+	                motor_overcurrent_count = 0U;
+	                motor_state = MOTOR_RUN;
+	            }
+
+	            break;
+
+	        case MOTOR_RUN:
+
+	            if ((now - state_start_ms) >= 2000U)
+	            {
+	                // Disable motor driver
+	                HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
+	                                  MOTOR_STBY_Pin,
+	                                  GPIO_PIN_RESET);
+
+	                __HAL_TIM_SET_COMPARE(&htim1,
+	                                      TIM_CHANNEL_1, 0);
+
+	                __HAL_TIM_SET_COMPARE(&htim1,
+	                                      TIM_CHANNEL_2, 0);
+
+	                motor_state = MOTOR_DONE;
+	            }
+
+	            break;
+
+	        case MOTOR_DONE:
+
+	            // One-shot test completed
+	            break;
+
+	        default:
+
+	            // Disable driver on invalid state
+	            HAL_GPIO_WritePin(MOTOR_STBY_GPIO_Port,
+	                              MOTOR_STBY_Pin,
+	                              GPIO_PIN_RESET);
+
+	            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0);
+	            __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 0);
+
+	            motor_state = MOTOR_DONE;
+
+	            break;
+	    }
+
+
+	    osDelay(1);
+
+	  }
+
+
+}
+
+
 /* USER CODE END 4 */
+
+/**
+  * @brief  Period elapsed callback in non blocking mode
+  * @note   This function is called  when TIM6 interrupt took place, inside
+  * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
+  * a global variable "uwTick" used as application time base.
+  * @param  htim : TIM handle
+  * @retval None
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* USER CODE BEGIN Callback 0 */
+
+  /* USER CODE END Callback 0 */
+  if (htim->Instance == TIM6)
+  {
+    HAL_IncTick();
+  }
+  /* USER CODE BEGIN Callback 1 */
+
+  /* USER CODE END Callback 1 */
+}
 
 /**
   * @brief  This function is executed in case of error occurrence.
