@@ -55,6 +55,7 @@ typedef struct
 #define RPM_LOG_CAPACITY 32U
 
 #define INA219_FAULT_INJECTION_TEST 0U
+#define I2C_RECOVERY_TEST 0U
 
 /* USER CODE END PD */
 
@@ -100,6 +101,20 @@ volatile HAL_StatusTypeDef motor_fault_status = HAL_OK;
 
 volatile uint32_t motor_fault_time_ms = 0;
 
+volatile uint32_t ina219_consecutive_errors = 0;
+
+volatile uint32_t i2c_recovery_attempts = 0;
+volatile uint32_t i2c_recovery_successes = 0;
+
+volatile uint32_t i2c_last_recovery_ms = 0;
+
+volatile HAL_StatusTypeDef i2c_recovery_status = HAL_BUSY;
+
+volatile uint8_t motor_rearm_required = 0;
+
+volatile uint32_t i2c_test_attempts = 0;
+volatile uint32_t i2c_test_last_error = 0;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -110,6 +125,82 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+
+static HAL_StatusTypeDef INA219_Recover(void)
+{
+    HAL_StatusTypeDef status;
+    uint16_t config = 0;
+    uint16_t calibration = 0;
+    INA219_Measurements_t sample = {0};
+
+    // Recover STM32 I2C peripheral
+    status = I2C1_RecoverPeripheral();
+
+    if (status != HAL_OK)
+        return status;
+
+    // Invalidate previous configuration checks
+    ina219_init_status = HAL_BUSY;
+    ina219_read_status = HAL_BUSY;
+    ina219_cal_read_status = HAL_BUSY;
+    ina219_config = 0;
+    ina219_calibration = 0;
+
+    // Check sensor communication
+    ina219_status = HAL_I2C_IsDeviceReady(
+        &hi2c1, INA219_ADDR_7BIT << 1, 1, 10);
+
+    ina219_i2c_error = HAL_I2C_GetError(&hi2c1);
+
+    if (ina219_status != HAL_OK)
+        return ina219_status;
+
+    // Restore sensor configuration
+    ina219_init_status = INA219_Init(&hi2c1);
+
+    if (ina219_init_status != HAL_OK)
+        return ina219_init_status;
+
+    // Verify configuration
+    ina219_read_status = INA219_ReadRegister(
+        &hi2c1, INA219_REG_CONFIG, &config);
+
+    if (ina219_read_status != HAL_OK)
+        return ina219_read_status;
+
+    ina219_config = config;
+
+    // Verify calibration
+    ina219_cal_read_status = INA219_ReadRegister(
+        &hi2c1, INA219_REG_CALIBRATION,
+        &calibration);
+
+    if (ina219_cal_read_status != HAL_OK)
+        return ina219_cal_read_status;
+
+    ina219_calibration = calibration;
+
+    if (config != INA219_CONFIG_VALUE ||
+        calibration != INA219_CAL_VALUE)
+    {
+        return HAL_ERROR;
+    }
+
+    // Wait for new conversions, motor disabled
+    HAL_Delay(100);
+
+    status = INA219_ReadMeasurements(
+        &hi2c1, &sample);
+
+    if (status == HAL_OK)
+    {
+        ina219_measurements = sample;
+    }
+
+    return status;
+}
+
 
 /* USER CODE END 0 */
 
@@ -332,8 +423,41 @@ int main(void)
             ina219_config == INA219_CONFIG_VALUE &&
             ina219_calibration == INA219_CAL_VALUE)
         {
-            ina219_meas_status = INA219_ReadMeasurements(
-                &hi2c1, &electrical_sample);
+        #if I2C_RECOVERY_TEST
+            if (ina219_sample_count >= 20U &&
+                i2c_recovery_attempts == 0U &&
+                i2c_test_attempts < 3U)
+            {
+                uint8_t test_data[2] = {0};
+
+                i2c_test_attempts++;
+
+                ina219_meas_status = HAL_I2C_Mem_Read(
+                    &hi2c1,
+                    0x41U << 1,
+                    INA219_REG_CONFIG,
+                    I2C_MEMADD_SIZE_8BIT,
+                    test_data,
+                    2,
+                    5);
+
+                i2c_test_last_error =
+                    HAL_I2C_GetError(&hi2c1);
+
+                // Unexpected ACK: read the actual sensor
+                if (ina219_meas_status == HAL_OK)
+                {
+                    ina219_meas_status =
+                        INA219_ReadMeasurements(
+                            &hi2c1, &electrical_sample);
+                }
+            }
+            else
+        #endif
+            {
+                ina219_meas_status = INA219_ReadMeasurements(
+                    &hi2c1, &electrical_sample);
+            }
         }
 
         // Fault injection test
@@ -352,10 +476,12 @@ int main(void)
         {
             ina219_measurements = electrical_sample;
             ina219_sample_count++;
+            ina219_consecutive_errors = 0;
         }
         else
         {
             ina219_error_count++;
+            ina219_consecutive_errors++;
         }
 
         // Record RPM during the motor test
@@ -417,18 +543,63 @@ int main(void)
     }
 
 
+    // Automatic I2C recovery with motor disabled
+    if (ina219_consecutive_errors >= 3U &&
+        (motor_state == MOTOR_IDLE ||
+         motor_state == MOTOR_DONE) &&
+        HAL_GPIO_ReadPin(
+            MOTOR_STBY_GPIO_Port,
+            MOTOR_STBY_Pin) == GPIO_PIN_RESET &&
+        __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) == 0U &&
+        __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_2) == 0U &&
+        (now - i2c_last_recovery_ms) >= 500U)
+    {
+        i2c_last_recovery_ms = now;
+
+        motor_rearm_required = 1U;
+        i2c_recovery_attempts++;
+
+        i2c_recovery_status = INA219_Recover();
+
+        ina219_meas_status = i2c_recovery_status;
+
+        if (i2c_recovery_status == HAL_OK)
+        {
+            i2c_recovery_successes++;
+            ina219_consecutive_errors = 0;
+        }
+
+        now = HAL_GetTick();
+    }
+
+
 
     switch (motor_state)
     {
-        case MOTOR_IDLE:
+    case MOTOR_IDLE:
 
-        	if (ina219_meas_status == HAL_OK &&
-        	    HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
-        	        != button_idle)
+        if (motor_rearm_required)
+        {
+            if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
+                == button_idle)
+            {
+                motor_rearm_required = 0U;
+            }
 
             break;
+        }
 
-        case MOTOR_DEBOUNCE:
+        if (ina219_meas_status == HAL_OK &&
+            HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
+                != button_idle)
+        {
+            state_start_ms = now;
+            motor_state = MOTOR_DEBOUNCE;
+        }
+
+        break;
+
+    case MOTOR_DEBOUNCE:
 
             if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13)
                 == button_idle)

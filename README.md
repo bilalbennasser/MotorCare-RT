@@ -245,3 +245,32 @@ sensor fault, not a physical I2C bus failure.
 Logic analyzer evidence:
 tests/Fault_Injection_INA219_2027-01-01.sr
 tests/Fault_Injection_INA219_2027-01-01.pvs
+
+## I2C Communication Recovery
+
+The firmware implements bounded I2C peripheral recovery
+after three consecutive INA219 communication errors.
+
+Recovery includes:
+
+- Motor-disabled recovery conditions.
+- Bounded 5 ms wait for SCL and SDA release.
+- I2C1 peripheral reset and reinitialization.
+- INA219 reconfiguration and calibration verification.
+- Measurement acquisition restart.
+- Recovery counters and diagnostic status.
+- Button release requirement before rearming.
+
+### Validation
+
+Three controlled NACK errors were injected using an invalid
+I2C address. One successful recovery was recorded, followed
+by successful measurement acquisition and a complete control
+sequence without a connected motor.
+
+A regression test with error injection disabled completed
+with zero sensor errors.
+
+Test report: [I2C Recovery Validation](tests/I2C_Recovery_2027-01-02.md)
+
+Physical stuck-low bus recovery remains unvalidated.

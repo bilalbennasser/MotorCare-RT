@@ -113,5 +113,62 @@ void HAL_I2C_MspDeInit(I2C_HandleTypeDef* i2cHandle)
 
 /* USER CODE BEGIN 1 */
 
+volatile uint32_t i2c_recovery_step = 0;
+
+HAL_StatusTypeDef I2C1_RecoverPeripheral(void)
+{
+    HAL_StatusTypeDef status;
+
+    i2c_recovery_step = 1;
+
+    // Check physical bus lines
+    uint32_t wait_start = HAL_GetTick();
+
+    while (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_8) != GPIO_PIN_SET ||
+           HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_9) != GPIO_PIN_SET)
+    {
+        if ((HAL_GetTick() - wait_start) >= 5U)
+        {
+            return HAL_BUSY;
+        }
+    }
+
+    i2c_recovery_step = 2;
+
+    // Deinitialize I2C1
+    status = HAL_I2C_DeInit(&hi2c1);
+
+    if (status != HAL_OK)
+    {
+        return status;
+    }
+
+    // Reset peripheral
+    __HAL_RCC_I2C1_FORCE_RESET();
+    __HAL_RCC_I2C1_RELEASE_RESET();
+
+    i2c_recovery_step = 3;
+
+    // Restore configuration
+    status = HAL_I2C_Init(&hi2c1);
+
+    if (status != HAL_OK)
+    {
+        return status;
+    }
+
+    i2c_recovery_step = 4;
+
+    // Check BUSY flag
+    if (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY))
+    {
+        return HAL_BUSY;
+    }
+
+    i2c_recovery_step = 5;
+
+    return HAL_OK;
+}
+
 /* USER CODE END 1 */
 
